@@ -46,8 +46,19 @@ interface WavPcmData {
 }
 
 function getConfiguredApiKey(): string | undefined {
-  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  return key && key.trim() ? key.trim() : undefined;
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_GEMINI_API_KEY,
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const candidate of candidates) {
+    if (candidate && candidate.trim()) {
+      return candidate.trim();
+    }
+  }
+  return undefined;
 }
 
 function getAiClient(apiVersion?: string): GoogleGenAI {
@@ -84,7 +95,8 @@ export function getFriendlyError(err: unknown): {
   if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
     return {
       status: 403,
-      message: 'Please check your GEMINI_API_KEY in server environment variables / Secrets.',
+      message:
+        'Invalid or unauthorized GEMINI_API_KEY. Check Settings > Secrets (AI Studio) or Environment Variables (Vercel).',
     };
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
@@ -96,10 +108,12 @@ export function getFriendlyError(err: unknown): {
     };
   }
   if (raw.includes('GEMINI_API_KEY is not configured')) {
+    const onVercel = Boolean(process.env.VERCEL);
     return {
       status: 500,
-      message:
-        'GEMINI_API_KEY is missing in server environment variables. Configure GEMINI_API_KEY on the server (or Vercel Environment Variables).',
+      message: onVercel
+        ? 'GEMINI_API_KEY is missing in Vercel Environment Variables. Add GEMINI_API_KEY in Vercel Project Settings -> Environment Variables (Production & Preview) and Redeploy.'
+        : 'GEMINI_API_KEY is missing. Add GEMINI_API_KEY in AI Studio Settings > Secrets (or Vercel Environment Variables + Redeploy).',
     };
   }
   if (raw.includes('Invalid JSON request body')) {
