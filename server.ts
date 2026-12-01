@@ -245,6 +245,26 @@ function sanitizeVisualCue(cue: Record<string, string> | undefined, beatNumber: 
 const app = express();
 app.use(express.json({ limit: '4mb' }));
 
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    apiKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
+    environment: process.env.NODE_ENV || 'development',
+    models: {
+      storyboard: 'gemini-4-hydrogen',
+      ttsMultiSpeaker: 'gemini-3.8-flash-tts',
+      ttsSingleSpeaker: 'gemini-3.8-flash-lite-tts',
+    },
+    routes: [
+      'GET /api/health',
+      'POST /api/storyboard/generate',
+      'POST /api/storyboard/regenerate-beat',
+      'POST /api/tts/beat',
+      'POST /api/tts/film',
+    ],
+  });
+});
+
 app.post('/api/storyboard/generate', async (req: Request, res: Response) => {
   try {
     const {
@@ -374,7 +394,12 @@ ${expressionListText}
     res.json({ beats: formattedBeats });
   } catch (err) {
     const { status, message, retryAfterSec } = getFriendlyError(err);
-    res.status(status).json({ error: message, ...(retryAfterSec ? { retryAfterSec } : {}) });
+    res.status(status).json({
+      error: message,
+      status,
+      path: req.originalUrl,
+      ...(retryAfterSec ? { retryAfterSec } : {}),
+    });
   }
 });
 
@@ -498,7 +523,12 @@ ${
     });
   } catch (err) {
     const { status, message, retryAfterSec } = getFriendlyError(err);
-    res.status(status).json({ error: message, ...(retryAfterSec ? { retryAfterSec } : {}) });
+    res.status(status).json({
+      error: message,
+      status,
+      path: req.originalUrl,
+      ...(retryAfterSec ? { retryAfterSec } : {}),
+    });
   }
 });
 
@@ -1005,7 +1035,12 @@ app.post('/api/tts/film', async (req: Request, res: Response) => {
     res.json({ lineAudios });
   } catch (err) {
     const { status, message, retryAfterSec } = getFriendlyError(err);
-    res.status(status).json({ error: message, ...(retryAfterSec ? { retryAfterSec } : {}) });
+    res.status(status).json({
+      error: message,
+      status,
+      path: req.originalUrl,
+      ...(retryAfterSec ? { retryAfterSec } : {}),
+    });
   }
 });
 
@@ -1026,7 +1061,11 @@ app.post('/api/tts/beat', async (req: Request, res: Response) => {
     } = req.body ?? {};
 
     if (!Array.isArray(lines) || lines.length === 0) {
-      res.status(400).json({ error: `Beat ${beatNumber ?? ''} has no English lines to speak.` });
+      res.status(400).json({
+        error: `Beat ${beatNumber ?? ''} has no English lines to speak.`,
+        status: 400,
+        path: req.originalUrl,
+      });
       return;
     }
 
@@ -1034,19 +1073,28 @@ app.post('/api/tts/beat', async (req: Request, res: Response) => {
     res.json({ lineAudios });
   } catch (err) {
     const { status, message, retryAfterSec } = getFriendlyError(err);
-    res.status(status).json({ error: message, ...(retryAfterSec ? { retryAfterSec } : {}) });
+    res.status(status).json({
+      error: message,
+      status,
+      path: req.originalUrl,
+      ...(retryAfterSec ? { retryAfterSec } : {}),
+    });
   }
 });
 
 // Ensure unmatched /api/* routes and Express errors always return JSON, never HTML
-app.use('/api', (_req: Request, res: Response) => {
-  res.status(404).json({ error: 'API endpoint not found.' });
+app.use('/api', (req: Request, res: Response) => {
+  res.status(404).json({
+    error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    status: 404,
+    path: req.originalUrl,
+  });
 });
 
 app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
   if (req.path.startsWith('/api')) {
     const { status, message } = getFriendlyError(err);
-    res.status(status).json({ error: message });
+    res.status(status).json({ error: message, status, path: req.originalUrl });
     return;
   }
   next(err);

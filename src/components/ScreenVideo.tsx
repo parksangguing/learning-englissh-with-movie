@@ -24,9 +24,11 @@ interface ScreenVideoProps {
   clips: BeatMediaClip[];
   timeline: MasterTimeline | null;
   isGeneratingClips: boolean;
+  retryingBeatNumber?: number | null;
   errorMessage: string | null;
   cooldownNotice?: string | null;
   onGenerateAllClips: () => void;
+  onRetryBeatClip: (beatNumber: 1 | 2 | 3 | 4) => void;
   onBack: () => void;
   onNext: () => void;
 }
@@ -38,14 +40,18 @@ export default function ScreenVideo({
   clips,
   timeline,
   isGeneratingClips,
+  retryingBeatNumber = null,
   errorMessage,
   cooldownNotice,
   onGenerateAllClips,
+  onRetryBeatClip,
   onBack,
   onNext,
 }: ScreenVideoProps) {
   const [activeBeatNumber, setActiveBeatNumber] = useState<number>(1);
   const allReady = timeline !== null && clips.every((c) => c.status === 'ready');
+  const hasFailedClips = clips.some((c) => c.status === 'error');
+  const anyBusy = isGeneratingClips || retryingBeatNumber !== null;
 
   return (
     <section className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
@@ -64,16 +70,22 @@ export default function ScreenVideo({
 
         <button
           type="button"
-          disabled={isGeneratingClips}
+          disabled={anyBusy}
           onClick={onGenerateAllClips}
           className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-[#DCE0D6] bg-white px-5 py-3 text-base font-semibold text-[#2D6A5B] hover:bg-[#EAECE5] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          {isGeneratingClips ? (
+          {anyBusy ? (
             <Loader2 className="h-5 w-5 animate-spin" />
           ) : (
             <RefreshCw className="h-5 w-5" />
           )}
-          <span>{allReady ? 'Regenerate Voice Clips' : 'Generate Clips'}</span>
+          <span>
+            {allReady
+              ? 'Regenerate Voice Clips'
+              : hasFailedClips
+              ? 'Retry Remaining Clips'
+              : 'Generate Clips'}
+          </span>
         </button>
       </div>
 
@@ -99,45 +111,67 @@ export default function ScreenVideo({
       )}
 
       {/* 4 Beat Clip Status Cards */}
-      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {beats.map((beat) => {
           const clip = clips.find((c) => c.beatNumber === beat.beatNumber);
           const isCurrent = allReady && activeBeatNumber === beat.beatNumber;
+          const isRetryingThis = retryingBeatNumber === beat.beatNumber;
+          const isError = clip?.status === 'error';
           return (
             <div
               key={beat.id}
-              className={`rounded-2xl border p-4 transition-colors ${
-                isCurrent
+              className={`flex flex-col justify-between rounded-2xl border p-4 transition-colors ${
+                isError
+                  ? 'border-[#E6C5B8] bg-[#FCF3EE]'
+                  : isCurrent
                   ? 'border-[#2D6A5B] bg-[#EDF5F1]'
                   : 'border-[#DCE0D6] bg-white'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#526058] tabular-nums">
-                  Clip {beat.beatNumber} · {beat.timeRange}
-                </span>
-                {clip?.status === 'generating' && (
-                  <Loader2 className="h-4 w-4 animate-spin text-[#2D6A5B]" />
-                )}
-                {clip?.status === 'ready' && (
-                  <CheckCircle2 className="h-4 w-4 text-[#2D6A5B]" />
-                )}
-                {clip?.status === 'error' && (
-                  <AlertTriangle className="h-4 w-4 text-[#C46D4E]" />
-                )}
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#526058] tabular-nums">
+                    Clip {beat.beatNumber} · {beat.timeRange}
+                  </span>
+                  {clip?.status === 'generating' && (
+                    <Loader2 className="h-4 w-4 animate-spin text-[#2D6A5B]" />
+                  )}
+                  {clip?.status === 'ready' && (
+                    <CheckCircle2 className="h-4 w-4 text-[#2D6A5B]" />
+                  )}
+                  {isError && (
+                    <AlertTriangle className="h-4 w-4 text-[#C46D4E]" />
+                  )}
+                </div>
+                <p className="font-display mt-1 text-lg font-bold text-[#1F2924]">
+                  {beat.label}
+                </p>
+                <p className={`mt-0.5 text-xs ${isError ? 'text-[#7E3820] break-words' : 'text-[#526058]'}`}>
+                  {clip?.status === 'generating'
+                    ? 'Synthesizing voice...'
+                    : clip?.status === 'ready'
+                    ? 'Voice & visuals ready'
+                    : isError
+                    ? clip?.errorMessage || 'Retry needed'
+                    : 'Queued'}
+                </p>
               </div>
-              <p className="font-display mt-1 text-lg font-bold text-[#1F2924]">
-                {beat.label}
-              </p>
-              <p className="mt-0.5 text-xs text-[#526058]">
-                {clip?.status === 'generating'
-                  ? 'Synthesizing voice...'
-                  : clip?.status === 'ready'
-                  ? 'Voice & visuals ready'
-                  : clip?.status === 'error'
-                  ? 'Retry needed'
-                  : 'Queued'}
-              </p>
+
+              {isError && (
+                <button
+                  type="button"
+                  disabled={anyBusy}
+                  onClick={() => onRetryBeatClip(beat.beatNumber)}
+                  className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#D8A592] bg-white px-3 py-2 text-sm font-semibold text-[#8A3B1E] hover:bg-[#F9EAE3] disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {isRetryingThis ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  <span>Retry Clip {beat.beatNumber}</span>
+                </button>
+              )}
             </div>
           );
         })}
@@ -185,12 +219,14 @@ export default function ScreenVideo({
         </div>
       ) : (
         <div className="flex flex-col items-center justify-center rounded-3xl border border-[#DCE0D6] bg-white px-6 py-16 text-center">
-          {isGeneratingClips ? (
+          {anyBusy ? (
             <>
               <Loader2 className="h-10 w-10 animate-spin text-[#2D6A5B]" />
               <h2 className="font-display mt-4 text-2xl font-bold text-[#1F2924]">
                 {cooldownNotice
                   ? 'Pausing briefly for free-tier API quota...'
+                  : retryingBeatNumber !== null
+                  ? `Regenerating Clip ${retryingBeatNumber}...`
                   : 'Generating English voice clips for all 4 beats...'}
               </h2>
               <p className="mt-2 max-w-md text-base text-[#526058]">
@@ -202,17 +238,21 @@ export default function ScreenVideo({
           ) : (
             <>
               <h2 className="font-display text-2xl font-bold text-[#1F2924]">
-                Ready to render your 4 beat clips
+                {hasFailedClips
+                  ? 'One or more clips need a retry'
+                  : 'Ready to render your 4 beat clips'}
               </h2>
               <p className="mt-2 max-w-md text-base text-[#526058]">
-                Tap the button below to synthesize natural English voices and play the 30-second animated film.
+                {hasFailedClips
+                  ? 'Click Retry on any failed clip above, or tap below to retry remaining clips.'
+                  : 'Tap the button below to synthesize natural English voices and play the 30-second animated film.'}
               </p>
               <button
                 type="button"
                 onClick={onGenerateAllClips}
                 className="mt-6 inline-flex min-h-[54px] items-center justify-center rounded-2xl bg-[#2D6A5B] px-8 py-3.5 text-lg font-bold text-white hover:bg-[#245549] cursor-pointer"
               >
-                Generate 4 Beat Clips
+                {hasFailedClips ? 'Retry Remaining Clips' : 'Generate 4 Beat Clips'}
               </button>
             </>
           )}

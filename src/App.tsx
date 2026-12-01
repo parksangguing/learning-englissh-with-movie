@@ -89,6 +89,7 @@ export default function App() {
   );
   const [timeline, setTimeline] = useState<MasterTimeline | null>(null);
   const [isGeneratingClips, setIsGeneratingClips] = useState(false);
+  const [retryingBeatClipNumber, setRetryingBeatClipNumber] = useState<number | null>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [cooldownNotice, setCooldownNotice] = useState<string | null>(null);
 
@@ -142,40 +143,57 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const parseJsonSafe = async <T,>(resp: Response, fallbackMsg: string): Promise<T> => {
+  const parseJsonSafe = async <T,>(
+    resp: Response,
+    fallbackMsg: string,
+    requestLabel: string
+  ): Promise<T> => {
     const raw = await resp.text();
     const contentType = resp.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
-      const trimmed = raw.trim();
+      const trimmed = raw.replace(/\s+/g, ' ').trim();
+      const snippet = trimmed.length > 220 ? `${trimmed.slice(0, 220)}...` : trimmed;
       if (trimmed.startsWith('<')) {
         throw new Error(
-          `${fallbackMsg} (Server returned HTML HTTP ${resp.status} instead of JSON. Please try again or refresh the page.)`
+          `[HTTP ${resp.status}] ${requestLabel} — ${fallbackMsg} (Server returned HTML instead of JSON. Check that the Node backend server is running.)`
         );
       }
-      throw new Error(trimmed || `${fallbackMsg} (HTTP ${resp.status})`);
+      throw new Error(
+        `[HTTP ${resp.status}] ${requestLabel} — ${snippet || fallbackMsg}`
+      );
     }
     try {
       return JSON.parse(raw) as T;
     } catch {
-      throw new Error(`${fallbackMsg} (Invalid JSON response, HTTP ${resp.status})`);
+      throw new Error(
+        `[HTTP ${resp.status}] ${requestLabel} — ${fallbackMsg} (Invalid JSON response)`
+      );
     }
   };
 
   const postJsonWithAutoRetry = useCallback(
-    async <T extends { error?: string; retryAfterSec?: number }>(
+    async <T extends { error?: string; status?: number; path?: string; retryAfterSec?: number }>(
       url: string,
       payload: unknown,
       fallbackMsg: string,
       taskLabel: string,
       maxRateRetries = 4
     ): Promise<T> => {
+      const requestLabel = `POST ${url}`;
       for (let attempt = 0; attempt <= maxRateRetries; attempt++) {
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const data = await parseJsonSafe<T>(resp, fallbackMsg);
+        let resp: Response;
+        try {
+          resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+        } catch (netErr) {
+          const msg = netErr instanceof Error ? netErr.message : 'Network error';
+          throw new Error(`[Network Error] ${requestLabel} — ${msg}`);
+        }
+
+        const data = await parseJsonSafe<T>(resp, fallbackMsg, requestLabel);
 
         if (resp.status === 429 && attempt < maxRateRetries) {
           const waitSec = Math.min(45, Math.max(8, data.retryAfterSec ?? 16));
@@ -190,14 +208,17 @@ export default function App() {
         }
 
         if (!resp.ok) {
-          throw new Error(data.error || fallbackMsg);
+          const code = data.status || resp.status;
+          const path = data.path || url;
+          const detail = data.error || fallbackMsg;
+          throw new Error(`[HTTP ${code}] POST ${path} — ${detail}`);
         }
 
         setCooldownNotice(null);
         return data;
       }
 
-      throw new Error(fallbackMsg);
+      throw new Error(`[HTTP 429] ${requestLabel} — ${fallbackMsg}`);
     },
     []
   );
@@ -327,107 +348,75 @@ export default function App() {
     }
   };
 
-  const handleGenerateAllClips = useCallback(async () => {
-    setIsGeneratingClips(true);
-    setVideoError(null);
-    setCooldownNotice(null);
-    setTimeline(null);
+  const synthesizeSingleBeatClip = useCallback(
+    async (beat: StoryboardBeat): Promise<BeatMediaClip> => {
+      const cache = ttsLineCacheRef.current!;
+      const uncachedLines = beat.lines.filter((line) => {
+        const voice = line.speaker === 'B' ? scene.charB.voice : scene.charA.voice;
+        const key = `${voice}::${line.text.trim()}`;
+        return !cache.has(key);
+      });
 
-    const cache = ttsLineCacheRef.current!;
+      if (uncachedLines.length > 0) {
+        const data = await postJsonWithAutoRetry<{
+          lineAudios?: SynthesizedLineAudio[];
+          error?: string;
+          status?: number;
+          path?: string;
+          retryAfterSec?: number;
+        }>(
+          '/api/tts/beat',
+          {
+            beatNumber: beat.beatNumber,
+            lines: uncachedLines,
+            charAVoice: scene.charA.voice,
+            charBVoice: scene.charB.voice,
+            moodHint: `${beat.label} beat in a calm, clear English learning short film.`,
+          },
+          `Failed generating Clip ${beat.beatNumber}.`,
+          `generating Clip ${beat.beatNumber}`
+        );
 
-    setClips(
-      beats.map((b) => ({
-        beatId: b.id,
-        beatNumber: b.beatNumber,
-        status: 'generating' as const,
-        lineAudios: [] as SynthesizedLineAudio[],
-        totalDurationSec: b.endSec - b.startSec,
-      }))
-    );
-
-    try {
-      const completedClips: BeatMediaClip[] = [];
-
-      // Make 1 batched multi-speaker TTS call per beat (4 calls total across 4 beats => ~5 calls/video)
-      for (const beat of beats) {
-        const uncachedLines = beat.lines.filter((line) => {
-          const voice = line.speaker === 'B' ? scene.charB.voice : scene.charA.voice;
-          const key = `${voice}::${line.text.trim()}`;
-          return !cache.has(key);
-        });
-
-        if (uncachedLines.length > 0) {
-          try {
-            const data = await postJsonWithAutoRetry<{
-              lineAudios?: SynthesizedLineAudio[];
-              error?: string;
-              retryAfterSec?: number;
-            }>(
-              '/api/tts/beat',
-              {
-                beatNumber: beat.beatNumber,
-                lines: uncachedLines,
-                charAVoice: scene.charA.voice,
-                charBVoice: scene.charB.voice,
-                moodHint: `${beat.label} beat in a calm, clear English learning short film.`,
-              },
-              `Failed generating Clip ${beat.beatNumber}.`,
-              `generating Clip ${beat.beatNumber}`
-            );
-
-            if (!data.lineAudios) {
-              throw new Error(data.error || `Failed generating Clip ${beat.beatNumber}.`);
-            }
-
-            for (const audio of data.lineAudios) {
-              const voice = audio.speaker === 'B' ? scene.charB.voice : scene.charA.voice;
-              const key = `${voice}::${audio.text.trim()}`;
-              cache.set(key, audio);
-            }
-            saveSessionTtsCache(cache);
-          } catch (beatErr) {
-            const errMsg =
-              beatErr instanceof Error
-                ? beatErr.message
-                : `Failed generating Clip ${beat.beatNumber}.`;
-            setClips((prev) =>
-              prev.map((c) =>
-                c.beatNumber === beat.beatNumber
-                  ? { ...c, status: 'error', errorMessage: errMsg }
-                  : c
-              )
-            );
-            throw beatErr;
-          }
+        if (!data.lineAudios) {
+          throw new Error(
+            `[HTTP 500] POST /api/tts/beat — ${data.error || `Failed generating Clip ${beat.beatNumber}.`}`
+          );
         }
 
-        const resolvedLineAudios: SynthesizedLineAudio[] = beat.lines.map((line) => {
-          const voice = line.speaker === 'B' ? scene.charB.voice : scene.charA.voice;
-          const key = `${voice}::${line.text.trim()}`;
-          const cached = cache.get(key)!;
-          return {
-            ...cached,
-            lineId: line.id,
-          };
-        });
-
-        const readyClip: BeatMediaClip = {
-          beatId: beat.id,
-          beatNumber: beat.beatNumber,
-          status: 'ready',
-          lineAudios: resolvedLineAudios,
-          totalDurationSec: resolvedLineAudios.reduce(
-            (sum: number, l: SynthesizedLineAudio) => sum + l.durationSec,
-            0
-          ),
-        };
-        completedClips.push(readyClip);
-
-        setClips((prev) =>
-          prev.map((c) => (c.beatNumber === beat.beatNumber ? readyClip : c))
-        );
+        for (const audio of data.lineAudios) {
+          const voice = audio.speaker === 'B' ? scene.charB.voice : scene.charA.voice;
+          const key = `${voice}::${audio.text.trim()}`;
+          cache.set(key, audio);
+        }
+        saveSessionTtsCache(cache);
       }
 
+      const resolvedLineAudios: SynthesizedLineAudio[] = beat.lines.map((line) => {
+        const voice = line.speaker === 'B' ? scene.charB.voice : scene.charA.voice;
+        const key = `${voice}::${line.text.trim()}`;
+        const cached = cache.get(key)!;
+        return {
+          ...cached,
+          lineId: line.id,
+        };
+      });
+
+      return {
+        beatId: beat.id,
+        beatNumber: beat.beatNumber,
+        status: 'ready',
+        lineAudios: resolvedLineAudios,
+        totalDurationSec: resolvedLineAudios.reduce(
+          (sum: number, l: SynthesizedLineAudio) => sum + l.durationSec,
+          0
+        ),
+      };
+    },
+    [postJsonWithAutoRetry, scene.charA.voice, scene.charB.voice]
+  );
+
+  const buildMasterTimelineFromClips = useCallback(
+    async (readyClips: BeatMediaClip[]) => {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -435,7 +424,7 @@ export default function App() {
       try {
         const builtTimeline = await decodeBeatClipsAndBuildTimeline(
           beats,
-          completedClips,
+          readyClips,
           decodeCtx,
           true
         );
@@ -443,26 +432,120 @@ export default function App() {
       } finally {
         await decodeCtx.close().catch(() => {});
       }
+    },
+    [beats]
+  );
+
+  const handleGenerateAllClips = useCallback(async () => {
+    setIsGeneratingClips(true);
+    setVideoError(null);
+    setCooldownNotice(null);
+    setTimeline(null);
+
+    const allAlreadyReady = clips.every((c) => c.status === 'ready');
+    const workingClips: BeatMediaClip[] = allAlreadyReady
+      ? createEmptyClips(beats)
+      : clips.map((c) => (c.status === 'ready' ? c : { ...c, status: 'idle', errorMessage: undefined }));
+    setClips(workingClips);
+
+    try {
+      const completedClips: BeatMediaClip[] = [...workingClips];
+
+      // Make 1 batched multi-speaker TTS call per beat sequentially, skipping already-ready beats
+      for (let i = 0; i < beats.length; i++) {
+        const beat = beats[i];
+        if (completedClips[i]?.status === 'ready') {
+          continue;
+        }
+
+        setClips((prev) =>
+          prev.map((c) =>
+            c.beatNumber === beat.beatNumber
+              ? { ...c, status: 'generating', errorMessage: undefined }
+              : c
+          )
+        );
+
+        try {
+          const readyClip = await synthesizeSingleBeatClip(beat);
+          completedClips[i] = readyClip;
+          setClips((prev) =>
+            prev.map((c) => (c.beatNumber === beat.beatNumber ? readyClip : c))
+          );
+        } catch (beatErr) {
+          const errMsg =
+            beatErr instanceof Error
+              ? beatErr.message
+              : `Failed generating Clip ${beat.beatNumber}.`;
+          setClips((prev) =>
+            prev.map((c) =>
+              c.beatNumber === beat.beatNumber
+                ? { ...c, status: 'error', errorMessage: errMsg }
+                : c
+            )
+          );
+          throw beatErr;
+        }
+      }
+
+      await buildMasterTimelineFromClips(completedClips);
     } catch (err) {
       setCooldownNotice(null);
-      setClips((prev) =>
-        prev.map((c) =>
-          c.status === 'generating'
-            ? {
-                ...c,
-                status: 'error',
-                errorMessage: err instanceof Error ? err.message : 'TTS failed',
-              }
-            : c
-        )
-      );
       setVideoError(
         err instanceof Error ? err.message : 'Unable to synthesize voice clips.'
       );
     } finally {
       setIsGeneratingClips(false);
     }
-  }, [beats, postJsonWithAutoRetry, scene.charA.voice, scene.charB.voice]);
+  }, [beats, buildMasterTimelineFromClips, clips, synthesizeSingleBeatClip]);
+
+  const handleRetryBeatClip = useCallback(
+    async (beatNumber: 1 | 2 | 3 | 4) => {
+      const beat = beats.find((b) => b.beatNumber === beatNumber);
+      if (!beat) return;
+
+      setRetryingBeatClipNumber(beatNumber);
+      setVideoError(null);
+      setCooldownNotice(null);
+
+      setClips((prev) =>
+        prev.map((c) =>
+          c.beatNumber === beatNumber
+            ? { ...c, status: 'generating', errorMessage: undefined }
+            : c
+        )
+      );
+
+      try {
+        const readyClip = await synthesizeSingleBeatClip(beat);
+        const nextClips = clips.map((c) =>
+          c.beatNumber === beatNumber ? readyClip : c
+        );
+        setClips(nextClips);
+
+        if (nextClips.every((c) => c.status === 'ready')) {
+          await buildMasterTimelineFromClips(nextClips);
+        }
+      } catch (err) {
+        const errMsg =
+          err instanceof Error
+            ? err.message
+            : `Failed regenerating Clip ${beatNumber}.`;
+        setCooldownNotice(null);
+        setClips((prev) =>
+          prev.map((c) =>
+            c.beatNumber === beatNumber
+              ? { ...c, status: 'error', errorMessage: errMsg }
+              : c
+          )
+        );
+        setVideoError(errMsg);
+      } finally {
+        setRetryingBeatClipNumber(null);
+      }
+    },
+    [beats, buildMasterTimelineFromClips, clips, synthesizeSingleBeatClip]
+  );
 
   const handleProceedToVideo = () => {
     goToStep(4);
@@ -529,9 +612,11 @@ export default function App() {
             clips={clips}
             timeline={timeline}
             isGeneratingClips={isGeneratingClips}
+            retryingBeatNumber={retryingBeatClipNumber}
             errorMessage={videoError}
             cooldownNotice={cooldownNotice}
             onGenerateAllClips={handleGenerateAllClips}
+            onRetryBeatClip={handleRetryBeatClip}
             onBack={() => goToStep(3)}
             onNext={() => goToStep(5)}
           />
