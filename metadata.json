@@ -1,0 +1,6 @@
+{
+  "name": "ReelSpeak",
+  "description": "Turn English movie expressions into a 30-second animated short clip with natural English voice and subtitles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

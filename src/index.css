@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #f5f6f2;
+    --bg-surface: #ffffff;
+    --bg-subtle: #eaece5;
+    --text-primary: #1f2924;
+    --text-secondary: #526058;
+    --accent-primary: #2d6a5b;
+    --accent-primary-hover: #245549;
+    --accent-warm: #c46d4e;
+    --border-soft: #dce0d6;
+  }
+
+  html {
+    font-family: "Plus Jakarta Sans", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: "Outfit", "Noto Sans KR", sans-serif;
+    text-wrap: balance;
+  }
+
+  button, a, input, textarea, select {
+    @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2d6a5b];
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
